@@ -40,5 +40,8 @@ Thumbs.db
 /README.md
 /TODO.md
 
+# The rules for agents
+/AGENTS.md
+
 /vendor/psr/http-message/docs
 /scoper.inc.php
