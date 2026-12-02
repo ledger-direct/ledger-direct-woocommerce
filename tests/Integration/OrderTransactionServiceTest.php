@@ -105,7 +105,7 @@ class OrderTransactionServiceTest extends TestCase
         $this->assertSame('rlusd-payment', $intent->type);
         $this->assertSame('RLUSD', $intent->baseAsset);
         $this->assertIsArray($intent->amountRequested);
-        $this->assertSame('rQhWct2fv4Vc4KRjRgMrxa8xPN9Zx9iLKV', $intent->amountRequested['issuer']);
+        $this->assertSame('rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG', $intent->amountRequested['issuer']);
         $this->assertSame('111.11', $intent->amountRequested['value']);
         $this->assertSame('111.11', $intent->amountRequestedValue());
     }

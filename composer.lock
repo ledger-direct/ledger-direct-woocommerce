@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "3f356965e1c7132cb353d80aaca21efd",
+    "content-hash": "c258796f676e0493d503b7a9dc4a7fc6",
     "packages": [
         {
             "name": "bacon/bacon-qr-code",
@@ -173,16 +173,16 @@
         },
         {
             "name": "hardcastle/ledger-direct-core",
-            "version": "0.12.0",
+            "version": "0.13.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/ledger-direct/ledger-direct-core-php.git",
-                "reference": "cdd0110e69b26c7aaba0c8736d4992fe906f7774"
+                "reference": "e85225a75332f6fe7ff85397830db4f8028ad99b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/ledger-direct/ledger-direct-core-php/zipball/cdd0110e69b26c7aaba0c8736d4992fe906f7774",
-                "reference": "cdd0110e69b26c7aaba0c8736d4992fe906f7774",
+                "url": "https://api.github.com/repos/ledger-direct/ledger-direct-core-php/zipball/e85225a75332f6fe7ff85397830db4f8028ad99b",
+                "reference": "e85225a75332f6fe7ff85397830db4f8028ad99b",
                 "shasum": ""
             },
             "require": {
@@ -199,7 +199,7 @@
                 "phpunit/phpunit": "^11.0"
             },
             "suggest": {
-                "phpunit/phpunit": "Required by Hardcastle\\LedgerDirect\\Core\\Testing\\XrplTransactionRepositoryContractTestCase, the contract test for adapter repository implementations"
+                "phpunit/phpunit": "Required by the contract tests for adapter repository implementations in Hardcastle\\LedgerDirect\\Core\\Testing (XrplTransactionRepositoryContractTestCase, StellarPaymentRepositoryContractTestCase, RefundRepositoryContractTestCase)"
             },
             "type": "library",
             "autoload": {
@@ -221,9 +221,9 @@
             "description": "LedgerDirect Core - platform-agnostic XRPL/commerce logic shared across all LedgerDirect plugins",
             "support": {
                 "issues": "https://github.com/ledger-direct/ledger-direct-core-php/issues",
-                "source": "https://github.com/ledger-direct/ledger-direct-core-php/tree/0.12.0"
+                "source": "https://github.com/ledger-direct/ledger-direct-core-php/tree/0.13.1"
             },
-            "time": "2026-11-17T13:29:59+00:00"
+            "time": "2026-12-02T07:20:59+00:00"
         },
         {
             "name": "nyholm/psr7",
