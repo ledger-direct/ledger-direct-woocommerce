@@ -72,6 +72,11 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 
 == Changelog ==
 
+= Unreleased =
+* Needs core 0.13.2. On the XRP Ledger testnet, RLUSD is the token of the issuer Ripple uses since the testnet reset of 2026-11-25, `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG`. A receiving account on the testnet needs a trust line to that issuer; the settings page names the line when it is missing. Nothing changes on mainnet.
+* With the core's 0.13.0 comes one change in the payment sync: an answer of the ledger node that reports success without a list of transactions counts as a failed sync, which is logged, and no longer as "nothing arrived". The core's refunds are not used by the plugin.
+* With the core's 0.13.2 the payment sync reads the last stored ledger again on every pass. A sync that failed between two pages of the node's answer could otherwise skip the rest of a ledger, and a payment in it stayed unseen.
+
 = 1.8.0 =
 * The setting "Payment page: WalletConnect project id" explains where the ID comes from (dashboard.reown.com, no longer cloud.walletconnect.com) and links to the new README section "Setting up WalletConnect": account, project, domain allowlist and a check, step by step. Every shop needs its own project ID.
 * The payment page uses @ledger-direct/payment-ui 0.6.0 instead of 0.5.0. WalletConnect works and has its own button: with a WalletConnect project id, "Pay with a wallet app (WalletConnect)" sits above "Pay with a browser wallet", on every screen width, and opens WalletConnect's dialog with the code to scan; before, the click showed nothing to scan. The wallet app is told the shop's name and site icon instead of the host name. The phone's "Open in wallet app" button is Xaman's alone now; before, it opened WalletConnect when no Xaman key was set. The receiving address and the destination tag can be shown as QR codes of their own, for wallets whose scanner fills one field at a time (Joey Wallet reads no payment request). The QR heading reads "Scan with Xaman", and so does the start of the XRPL caption; the caption is centred under the code, the "or" between the alternatives is larger, the wallet message is centred. The wallet script is unchanged; the page script and the stylesheet change.
