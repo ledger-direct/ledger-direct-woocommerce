@@ -1,7 +1,7 @@
 === Ledger Direct ===
 Contributors: ledgerdirect, alexanderbuzz
 Tags: xrpl, xrp, rlusd, usdc, xahau
-Stable tag: 1.8.0
+Stable tag: 1.8.1
 Requires at least: 6.7
 Tested up to: 7.1
 Requires PHP: 8.2
@@ -72,7 +72,7 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 
 == Changelog ==
 
-= Unreleased =
+= 1.8.1 =
 * Needs core 0.13.2. On the XRP Ledger testnet, RLUSD is the token of the issuer Ripple uses since the testnet reset of 2026-11-25, `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG`. A receiving account on the testnet needs a trust line to that issuer; the settings page names the line when it is missing. Nothing changes on mainnet.
 * With the core's 0.13.0 comes one change in the payment sync: an answer of the ledger node that reports success without a list of transactions counts as a failed sync, which is logged, and no longer as "nothing arrived". The core's refunds are not used by the plugin.
 * With the core's 0.13.2 the payment sync reads the last stored ledger again on every pass. A sync that failed between two pages of the node's answer could otherwise skip the rest of a ledger, and a payment in it stayed unseen.
