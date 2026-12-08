@@ -94,6 +94,20 @@ class PaymentPageTest extends TestCase
     }
 
     /**
+     * Without the script the page keeps what the server rendered: the time the amount
+     * is guaranteed in minutes and seconds, as the script writes it, not in seconds.
+     */
+    public function testTheGuaranteedTimeReadsInMinutesAndSeconds(): void
+    {
+        $this->quoteValidFor(260);
+
+        $html = $this->renderPage();
+
+        // 260 seconds are 4:20; a slow run may have used a few of them.
+        self::assertMatchesRegularExpression('~Amount guaranteed for <strong data-ld-countdown>4:(1[0-9]|20)</strong> minutes~', $html);
+    }
+
+    /**
      * The view used to list the statuses it would render for by name, so an
      * order a short payment had moved to "XRPL payment incomplete" got
      * "Payment not required - order is already XRPL payment incomplete"
@@ -215,9 +229,17 @@ class PaymentPageTest extends TestCase
 
     private function expireQuote(): PaymentIntent
     {
+        return $this->quoteValidFor(-10);
+    }
+
+    /**
+     * The order's quote, valid for the given seconds from now; past when negative.
+     */
+    private function quoteValidFor(int $seconds): PaymentIntent
+    {
         $service = ServiceFactory::getInstance()->getOrderTransactionService();
         $data = $service->readPaymentIntent($this->order)->toArray();
-        $data['expiry'] = time() - 10;
+        $data['expiry'] = time() + $seconds;
         $this->order->update_meta_data(LedgerDirect::META_KEY, $data);
         $this->order->save();
 

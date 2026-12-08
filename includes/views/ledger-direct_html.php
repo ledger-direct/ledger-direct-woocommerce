@@ -246,7 +246,7 @@ if ($ld_error !== null) {
                                 echo wp_kses(sprintf(
                                     /* translators: %s: the countdown, filled in by the script */
                                     __('Amount guaranteed for %s minutes', 'ledger-direct'),
-                                    '<strong data-ld-countdown>' . (int) ($v['seconds_left'] ?? 0) . '</strong>'
+                                    '<strong data-ld-countdown>' . esc_html((string) $v['countdown']) . '</strong>'
                                 ), ['strong' => ['data-ld-countdown' => true]]);
                                 ?>
                                 <div class="ld-timer-bar" aria-hidden="true"><span data-ld-timer-bar style="width: 100%"></span></div>

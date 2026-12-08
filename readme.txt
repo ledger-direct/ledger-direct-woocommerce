@@ -72,6 +72,9 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 
 == Changelog ==
 
+= Unreleased =
+* Without JavaScript, the payment page shows the time the amount is guaranteed in minutes and seconds (4:20) instead of seconds.
+
 = 1.8.1 =
 * Needs core 0.13.2. On the XRP Ledger testnet, RLUSD is the token of the issuer Ripple uses since the testnet reset of 2026-11-25, `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG`. A receiving account on the testnet needs a trust line to that issuer; the settings page names the line when it is missing. Nothing changes on mainnet.
 * With the core's 0.13.0 comes one change in the payment sync: an answer of the ledger node that reports success without a list of transactions counts as a failed sync, which is logged, and no longer as "nothing arrived". The core's refunds are not used by the plugin.
