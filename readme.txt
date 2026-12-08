@@ -73,6 +73,7 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 == Changelog ==
 
 = Unreleased =
+* Payment page: the QR code of an expired amount is blurred, also the one the server draws (payment-ui 0.6.1).
 * Without JavaScript, the payment page shows the time the amount is guaranteed in minutes and seconds (4:20) instead of seconds.
 
 = 1.8.1 =
