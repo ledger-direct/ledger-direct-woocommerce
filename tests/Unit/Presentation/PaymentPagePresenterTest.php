@@ -6,6 +6,7 @@ use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentStatus;
 use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Presentation\PaymentPagePresenter;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -17,6 +18,7 @@ class PaymentPagePresenterTest extends TestCase
 {
     private const ACCOUNT = 'raXkRCAYkqaoFYCeVej93SzCTtiAbbRzAg';
     private const NOW = 1_700_000_000;
+    private const SCRIPT = __DIR__ . '/../../../public/js/ledger-direct-payment-ui/payment-page.js';
 
     public function testAWaitingXrpOrderShowsTheRequestInDropsAndInTheQrRequest(): void
     {
@@ -24,6 +26,7 @@ class PaymentPagePresenterTest extends TestCase
 
         self::assertSame('waiting', $view['state']);
         self::assertSame(200, $view['seconds_left']);
+        self::assertSame('3:20', $view['countdown']);
         self::assertSame('0.83211', $view['amount']);
         self::assertSame('0.83211', $view['amount_due']);
         self::assertSame('832110', $view['amount_drops']);
@@ -107,6 +110,48 @@ class PaymentPagePresenterTest extends TestCase
         self::assertSame('1.201763', PaymentPagePresenter::rate(1.2017633333333));
         self::assertSame('0.00001', PaymentPagePresenter::rate(0.00001));
         self::assertSame('2', PaymentPagePresenter::rate(2.0));
+    }
+
+    /**
+     * The number in front of "minutes" on a page without the script: minutes and
+     * seconds, the form the script writes into the same place every second.
+     */
+    #[DataProvider('times')]
+    public function testTheCountdownReadsInMinutesAndSeconds(?int $secondsLeft, string $shown): void
+    {
+        self::assertSame($shown, PaymentPagePresenter::countdown($secondsLeft));
+    }
+
+    /**
+     * @return array<string, array{0: int|null, 1: string}>
+     */
+    public static function times(): array
+    {
+        return [
+            '260 seconds' => [260, '4:20'],
+            'a quarter of an hour' => [900, '15:00'],
+            'exactly a minute' => [60, '1:00'],
+            'one second past a minute' => [61, '1:01'],
+            'under a minute' => [59, '0:59'],
+            'one second' => [1, '0:01'],
+            'an hour' => [3600, '60:00'],
+            'none left' => [0, '0:00'],
+            'past' => [-5, '0:00'],
+            'not known' => [null, '0:00'],
+        ];
+    }
+
+    /**
+     * What the shipped script writes into [data-ld-countdown]: whole minutes, a colon,
+     * the seconds with two digits. The presenter's value has to be in the same form.
+     */
+    public function testTheScriptWritesMinutesAndSecondsIntoTheSamePlace(): void
+    {
+        self::assertMatchesRegularExpression(
+            '/"\[data-ld-countdown\]".{0,200}?(\w+)=Math\.floor\((\w+)\/60\),(\w+)=\2%60;\w+\.textContent=\1\+":"\+\(\3<10\?"0":""\)\+\3/',
+            (string) file_get_contents(self::SCRIPT),
+            'payment-ui writes the countdown in another form now: change PaymentPagePresenter::countdown() and this test with it'
+        );
     }
 
     public function testTheMonogramIsTheFirstLetterUpperCased(): void

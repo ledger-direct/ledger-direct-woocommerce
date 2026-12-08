@@ -23,8 +23,8 @@ use Hardcastle\LedgerDirect\Core\Xrpl\XrplAmount;
  * PaymentIntent::amountRequestedValue(), amountPaidValue(), the settlement
  * policy's shortfall - so the page, the QR code, the wallet module and the
  * poll all show one and the same number. The one computation is the progress
- * bar's width, never shown as a number; the one formatting is the exchange
- * rate's, which is not an amount.
+ * bar's width, never shown as a number; the two formattings are the exchange
+ * rate's and the countdown's, neither of them an amount.
  */
 final class PaymentPagePresenter
 {
@@ -55,6 +55,7 @@ final class PaymentPagePresenter
         return array_merge($platform, [
             'state' => $state,
             'seconds_left' => $status->secondsLeft,
+            'countdown' => self::countdown($status->secondsLeft),
             'has_expiry' => $intent->expiry !== null,
             'quote_seconds' => max(60, (int) $platform['quote_minutes'] * 60),
             'asset' => $intent->baseAsset,
@@ -88,6 +89,19 @@ final class PaymentPagePresenter
         $decimal = number_format($rate, self::RATE_DECIMALS, '.', '');
 
         return str_contains($decimal, '.') ? rtrim(rtrim($decimal, '0'), '.') : $decimal;
+    }
+
+    /**
+     * The time the amount is still guaranteed, as the page script writes it into
+     * [data-ld-countdown] every second: whole minutes, a colon, two-digit seconds
+     * (260 is 4:20). Without the script it stays as rendered. None left, or none
+     * known, is 0:00.
+     */
+    public static function countdown(?int $secondsLeft): string
+    {
+        $seconds = max(0, $secondsLeft ?? 0);
+
+        return sprintf('%d:%02d', intdiv($seconds, 60), $seconds % 60);
     }
 
     /**
