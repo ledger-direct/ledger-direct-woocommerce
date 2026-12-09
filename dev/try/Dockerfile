@@ -19,7 +19,7 @@
 FROM composer:2.11.1@sha256:8de2184c6de224f4689e8f80ed5f5edaf0030b6b8b7839a22a2bcb6722ac87d0 AS composer
 FROM mlocati/php-extension-installer:2.13.2@sha256:4fd45396c16685266d32bf147a24ecd5e81029d3820295895bf4a90131190ac9 AS extension-installer
 
-FROM php:8.3.36-apache-bookworm@sha256:a14446c32a3c8aeb9b4dac7fb73b03dfd8006e670d9b43ea7947e4030d3cbae6 AS base
+FROM php:8.3.37-apache-bookworm@sha256:353569a793b80b5e7e90bd750f5939e21b9f2a96b22cf77d6fa86cb0fc23570f AS base
 COPY --from=extension-installer /usr/bin/install-php-extensions /usr/local/bin/
 # The extensions WordPress and WooCommerce use, plus gmp for the wallet tool's signing
 # (hardcastle/xrpl_php). DejaVu draws the demo article's picture.
