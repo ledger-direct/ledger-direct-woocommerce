@@ -73,6 +73,7 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 == Changelog ==
 
 = Unreleased =
+* In the admin, WordPress no longer reports the plugin's translations as loaded too early.
 * The background job reaches every open LedgerDirect order, not only the 25 oldest: each run checks the newest first and carries on with the older ones where the last run stopped; when the ledger node does not answer, it asks once per account and run.
 
 = 1.8.2 =

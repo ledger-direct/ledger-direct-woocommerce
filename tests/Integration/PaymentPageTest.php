@@ -32,8 +32,8 @@ class PaymentPageTest extends TestCase
         parent::setUp();
 
         global $wpdb;
-        $wpdb->query("TRUNCATE TABLE {$wpdb->prefix}ledger_direct_xrpl_tx");
-        $wpdb->query("TRUNCATE TABLE {$wpdb->prefix}ledger_direct_xrpl_destination_tag");
+        $wpdb->query("DELETE FROM {$wpdb->prefix}ledger_direct_xrpl_tx");
+        $wpdb->query("DELETE FROM {$wpdb->prefix}ledger_direct_xrpl_destination_tag");
         delete_transient('ledger_direct_ledger-direct.rate.v1.testnet.XRP.EUR');
         delete_transient(XrplNetworkStub::throttleTransient());
 
