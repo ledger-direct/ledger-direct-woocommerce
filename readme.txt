@@ -73,7 +73,7 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 == Changelog ==
 
 = Unreleased =
-* The background job checks every open LedgerDirect order on each run, not only the 25 oldest; when the ledger node does not answer, it asks once per account and run.
+* The background job reaches every open LedgerDirect order, not only the 25 oldest: each run checks the newest first and carries on with the older ones where the last run stopped; when the ledger node does not answer, it asks once per account and run.
 
 = 1.8.2 =
 * Payment page: the QR code of an expired amount is blurred, also the one the server draws (payment-ui 0.6.1).
