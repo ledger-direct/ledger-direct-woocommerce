@@ -125,7 +125,8 @@ class LedgerDirect
     public function admin_hooks(): void {
         $classAdmin = new LedgerDirectAdmin();
 
-        add_action('plugins_loaded', [$this, 'plugins_loaded_callback'], 10);
+        // At init, after load_translations (priority 0): the gateway's constructor translates.
+        add_action('init', [$this, 'init_gateway'], 10);
         add_action('admin_menu', [$this, 'admin_menu_callback']);
 
         add_filter('ledger_direct_init_form_fields', [$classAdmin, 'init_form_fields'], 10, 1);
@@ -136,11 +137,11 @@ class LedgerDirect
     }
 
     /**
-     * Instantiate singleton
+     * Builds the gateway for the admin, once the plugin's translations are loaded.
      *
      * @return void
      */
-    public function plugins_loaded_callback(): void
+    public function init_gateway(): void
     {
         if (class_exists('WooCommerce')) {
             LedgerDirectPaymentGateway::instance();

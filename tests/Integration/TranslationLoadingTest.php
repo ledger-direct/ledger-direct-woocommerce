@@ -61,4 +61,21 @@ class TranslationLoadingTest extends TestCase
     {
         self::assertSame(0, has_action('init', [\LedgerDirect::instance(), 'load_translations']));
     }
+
+    /**
+     * In the admin the gateway is built for its settings, and its constructor translates. Built at
+     * plugins_loaded, that loads the catalogue before init, which WordPress flags on every admin
+     * request; built at init, after the catalogue, it does not.
+     */
+    public function testTheAdminBuildsTheGatewayAfterTheCatalogueIsLoaded(): void
+    {
+        $plugin = \LedgerDirect::instance();
+        $plugin->admin_hooks();
+
+        self::assertFalse(has_action('plugins_loaded', [$plugin, 'plugins_loaded_callback']));
+        self::assertFalse(has_action('plugins_loaded', [$plugin, 'init_gateway']));
+        $gateway = has_action('init', [$plugin, 'init_gateway']);
+        self::assertIsInt($gateway);
+        self::assertGreaterThan(has_action('init', [$plugin, 'load_translations']), $gateway);
+    }
 }
