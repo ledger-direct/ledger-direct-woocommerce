@@ -35,10 +35,13 @@ final class SettlePendingOrders
      */
     public const TIME_BUDGET_SECONDS = 20;
 
-    /** The newest open orders, checked first on every run: a customer is likeliest to have just paid one of them. */
+    /**
+     * The newest open orders, checked first on every run, in at most half the budget: a customer is
+     * likeliest to have just paid one of them.
+     */
     public const NEWEST_FIRST = 50;
 
-    /** The id of the last older order a run checked before its budget ran out; the next run carries on after it. */
+    /** The id of the last order a run reached from its position before the budget ran out; the next run carries on after it. */
     public const POSITION_OPTION = 'ledger_direct_settlement_position';
 
     /** Rechecking the schedule on every request would be a query per request. */
@@ -89,7 +92,9 @@ final class SettlePendingOrders
      */
     public static function settle(float $budgetSeconds, callable $now, int $newestFirst = self::NEWEST_FIRST): void
     {
-        $deadline = $now() + $budgetSeconds;
+        $startedAt = $now();
+        $deadline = $startedAt + $budgetSeconds;
+        $newestDeadline = $startedAt + $budgetSeconds / 2;
         $factory = ServiceFactory::getInstance();
         $service = $factory->getOrderTransactionService();
         $logger = $factory->getLogger();
@@ -108,20 +113,20 @@ final class SettlePendingOrders
         $orderIds = is_array($found) ? array_map('intval', $found) : [];
         sort($orderIds);
 
-        // The newest orders first, then the older ones from where the last run ran out of time. A
-        // backlog of unpaid orders larger than one run can check delays the older ones by a run or
-        // more; it keeps none of them from being reached.
+        // The newest orders first, in at most half the budget; then every open order from where the
+        // last run ran out of time, those the first part checked aside. A backlog of unpaid orders
+        // larger than one run can check delays an order by a run or more; it keeps none of them
+        // from being reached.
         $newest = $newestFirst > 0 ? array_reverse(array_slice($orderIds, -$newestFirst)) : [];
-        $older = array_slice($orderIds, 0, max(0, count($orderIds) - $newestFirst));
         $position = (int) get_option(self::POSITION_OPTION, 0);
-        $start = count($older);
-        foreach ($older as $index => $orderId) {
+        $start = count($orderIds);
+        foreach ($orderIds as $index => $orderId) {
             if ($orderId > $position) {
                 $start = $index;
                 break;
             }
         }
-        $older = array_merge(array_slice($older, $start), array_slice($older, 0, $start));
+        $fromPosition = array_merge(array_slice($orderIds, $start), array_slice($orderIds, 0, $start));
 
         // The accounts asked in this run, answered or not: with the node down, every open order
         // on an account would otherwise ask again, one failing request per order.
@@ -196,20 +201,28 @@ final class SettlePendingOrders
             }
         };
 
-        foreach ($newest as $orderId) {
-            if ($now() >= $deadline) {
-                self::stopAtBudget($logger, count($orderIds), $position);
-                return;
+        // Each part checks at least one order, however short the budget: the position moves on
+        // every run.
+        $checked = [];
+        foreach ($newest as $index => $orderId) {
+            if ($index > 0 && $now() >= $newestDeadline) {
+                break;
             }
             $settleOrder($orderId);
+            $checked[$orderId] = true;
         }
 
-        foreach ($older as $orderId) {
-            if ($now() >= $deadline) {
+        $first = true;
+        foreach ($fromPosition as $orderId) {
+            if (isset($checked[$orderId])) {
+                continue;
+            }
+            if (!$first && $now() >= $deadline) {
                 update_option(self::POSITION_OPTION, $position, false);
                 self::stopAtBudget($logger, count($orderIds), $position);
                 return;
             }
+            $first = false;
             $settleOrder($orderId);
             $position = $orderId;
         }
@@ -222,7 +235,7 @@ final class SettlePendingOrders
     {
         $logger->info('LedgerDirect: the settlement run reached its time budget; the next run carries on', [
             'open_orders' => $openOrders,
-            'older_orders_from_after' => $position,
+            'next_run_from_after' => $position,
         ]);
     }
 }

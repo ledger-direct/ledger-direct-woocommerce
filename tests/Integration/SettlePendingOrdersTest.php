@@ -157,8 +157,8 @@ class SettlePendingOrdersTest extends TestCase
     }
 
     /**
-     * A run whose time is up after one order has checked the newest one: the order a customer has
-     * most likely just paid. The older ones wait for the next run.
+     * A run whose time is up at once still checks the newest order, the one a customer has most
+     * likely just paid, and one order from its position. The others wait for the next run.
      */
     public function testTheNewestOrderIsCheckedFirstWhenTheBudgetIsShort(): void
     {
@@ -173,11 +173,37 @@ class SettlePendingOrdersTest extends TestCase
         $paidIntent = $service->prepareOrderForXrpl($paidOrder, 'xrp');
         $this->network->addXrpPayment($paidIntent->destinationTag, '200000000', 'HASH-NEWEST');
 
-        // The clock reads 1 for the deadline (2.5), 2 before the first order and 3 before the second.
+        // The clock reads 1 at the start: 1.75 is the newest orders' deadline, 2.5 the run's. Each
+        // part checks one order before it reads the clock: the newest, then the oldest.
         SettlePendingOrders::settle(1.5, self::steppingClock());
 
         $this->assertTrue(wc_get_order($paidOrder->get_id())->is_paid());
-        $this->assertFalse(get_option(SettlePendingOrders::POSITION_OPTION), 'no older order checked, no position');
+        $this->assertSame($unpaidOrders[0]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
+        $this->assertSame('pending', wc_get_order($unpaidOrders[1]->get_id())->get_status());
+    }
+
+    /**
+     * Newest orders that would fill the whole budget get half of it: the other half reaches the
+     * orders from the position, here a paid one that is the oldest.
+     */
+    public function testTheNewestOrdersCannotTakeTheWholeBudget(): void
+    {
+        $service = ServiceFactory::getInstance()->getOrderTransactionService();
+
+        $paidOrder = $this->pendingOrder();
+        $paidIntent = $service->prepareOrderForXrpl($paidOrder, 'xrp');
+        for ($i = 0; $i < 4; $i++) {
+            $service->prepareOrderForXrpl($this->pendingOrder(), 'xrp');
+        }
+        $this->network->addXrpPayment($paidIntent->destinationTag, '200000000', 'HASH-OLDEST');
+
+        // Three newest first; deadlines 2.25 for them and 3.5 for the run. The newest part checks
+        // two of its three, the second part starts with the oldest.
+        SettlePendingOrders::settle(2.5, self::steppingClock(), 3);
+
+        $paidOrder = wc_get_order($paidOrder->get_id());
+        $this->assertTrue($paidOrder->is_paid());
+        $this->assertSame('HASH-OLDEST', $paidOrder->get_transaction_id());
     }
 
     /**
@@ -195,22 +221,22 @@ class SettlePendingOrdersTest extends TestCase
             $orders[$i] = $this->pendingOrder();
             $intents[$i] = $service->prepareOrderForXrpl($orders[$i], 'xrp');
         }
-        // The fourth oldest is paid. Two newest first and time for four orders a run: the first run
-        // checks the 6th, 5th, 1st and 2nd order.
+        // The fourth oldest is paid. Two newest first; deadlines 2.75 for them and 4.5 for the run:
+        // the first run checks the 6th and 5th, then the 1st, 2nd and 3rd order.
         $this->network->addXrpPayment($intents[3]->destinationTag, '200000000', 'HASH-BACKLOG');
 
-        SettlePendingOrders::settle(4.5, self::steppingClock(), 2);
+        SettlePendingOrders::settle(3.5, self::steppingClock(), 2);
 
         $this->assertFalse(wc_get_order($orders[3]->get_id())->is_paid(), 'not reached by the first run');
-        $this->assertSame($orders[1]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
+        $this->assertSame($orders[2]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
 
-        // The second run: the 6th and 5th, then the 3rd and 4th, after the position.
-        SettlePendingOrders::settle(4.5, self::steppingClock(), 2);
+        // The second run: the 6th and 5th, then after the position the 4th, and the 1st and 2nd.
+        SettlePendingOrders::settle(3.5, self::steppingClock(), 2);
 
         $paidOrder = wc_get_order($orders[3]->get_id());
         $this->assertTrue($paidOrder->is_paid(), 'reached by the second run');
         $this->assertSame('HASH-BACKLOG', $paidOrder->get_transaction_id());
-        $this->assertSame($orders[3]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
+        $this->assertSame($orders[1]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
 
         // Time for all of them: every order checked, the position is cleared.
         SettlePendingOrders::settle(100.0, self::steppingClock(), 2);
