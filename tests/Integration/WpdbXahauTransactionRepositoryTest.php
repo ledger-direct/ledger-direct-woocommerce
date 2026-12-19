@@ -20,8 +20,8 @@ class WpdbXahauTransactionRepositoryTest extends TestCase
 
         global $wpdb;
         foreach (['xrpl', 'xahau'] as $chain) {
-            $wpdb->query("TRUNCATE TABLE {$wpdb->prefix}ledger_direct_{$chain}_tx");
-            $wpdb->query("TRUNCATE TABLE {$wpdb->prefix}ledger_direct_{$chain}_destination_tag");
+            $wpdb->query("DELETE FROM {$wpdb->prefix}ledger_direct_{$chain}_tx");
+            $wpdb->query("DELETE FROM {$wpdb->prefix}ledger_direct_{$chain}_destination_tag");
         }
     }
 
