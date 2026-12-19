@@ -83,10 +83,8 @@ class LedgerDirect
      */
     public function load_dependencies(): void {
         require_once LEDGER_DIRECT_PLUGIN_FILE_PATH . 'includes/admin/class-ledger-direct-admin.php';
-
-        if (class_exists('WooCommerce')) {
-            LedgerDirectPaymentGateway::instance();
-        }
+        // No gateway here, also when WooCommerce is loaded first: its constructor translates, and
+        // the catalogue is loaded at init. It is built when first needed.
     }
 
     /**
