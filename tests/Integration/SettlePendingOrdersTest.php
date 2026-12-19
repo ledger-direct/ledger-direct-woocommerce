@@ -184,26 +184,28 @@ class SettlePendingOrdersTest extends TestCase
 
     /**
      * Newest orders that would fill the whole budget get half of it: the other half reaches the
-     * orders from the position, here a paid one that is the oldest.
+     * orders from the position, here a paid one that is the second oldest.
      */
     public function testTheNewestOrdersCannotTakeTheWholeBudget(): void
     {
         $service = ServiceFactory::getInstance()->getOrderTransactionService();
 
+        $service->prepareOrderForXrpl($this->pendingOrder(), 'xrp');
         $paidOrder = $this->pendingOrder();
         $paidIntent = $service->prepareOrderForXrpl($paidOrder, 'xrp');
-        for ($i = 0; $i < 4; $i++) {
+        for ($i = 0; $i < 6; $i++) {
             $service->prepareOrderForXrpl($this->pendingOrder(), 'xrp');
         }
-        $this->network->addXrpPayment($paidIntent->destinationTag, '200000000', 'HASH-OLDEST');
+        $this->network->addXrpPayment($paidIntent->destinationTag, '200000000', 'HASH-SECOND');
 
-        // Three newest first; deadlines 2.25 for them and 3.5 for the run. The newest part checks
-        // two of its three, the second part starts with the oldest.
-        SettlePendingOrders::settle(2.5, self::steppingClock(), 3);
+        // Six newest first; deadlines 3.75 for them and 6.5 for the run. The newest part checks
+        // three of its six, the second part the oldest and then the paid one. Given the whole
+        // budget, the newest part would check all six and leave no time for the paid one.
+        SettlePendingOrders::settle(5.5, self::steppingClock(), 6);
 
         $paidOrder = wc_get_order($paidOrder->get_id());
         $this->assertTrue($paidOrder->is_paid());
-        $this->assertSame('HASH-OLDEST', $paidOrder->get_transaction_id());
+        $this->assertSame('HASH-SECOND', $paidOrder->get_transaction_id());
     }
 
     /**
