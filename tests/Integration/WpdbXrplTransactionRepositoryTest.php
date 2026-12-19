@@ -16,8 +16,8 @@ class WpdbXrplTransactionRepositoryTest extends TestCase
         parent::setUp();
 
         global $wpdb;
-        $wpdb->query("TRUNCATE TABLE {$wpdb->prefix}ledger_direct_xrpl_tx");
-        $wpdb->query("TRUNCATE TABLE {$wpdb->prefix}ledger_direct_xrpl_destination_tag");
+        $wpdb->query("DELETE FROM {$wpdb->prefix}ledger_direct_xrpl_tx");
+        $wpdb->query("DELETE FROM {$wpdb->prefix}ledger_direct_xrpl_destination_tag");
 
         $this->repository = new WpdbXrplTransactionRepository();
     }
