@@ -41,7 +41,10 @@ final class SettlePendingOrders
      */
     public const NEWEST_FIRST = 50;
 
-    /** The id of the last order a run reached from its position before the budget ran out; the next run carries on after it. */
+    /**
+     * Where the last run stopped: 'after', the id of the last order it checked in its cycle, and
+     * 'upTo', the highest id open when that cycle began. The next run carries on after 'after'.
+     */
     public const POSITION_OPTION = 'ledger_direct_settlement_position';
 
     /** Rechecking the schedule on every request would be a query per request. */
@@ -118,15 +121,19 @@ final class SettlePendingOrders
         // larger than one run can check delays an order by a run or more; it keeps none of them
         // from being reached.
         $newest = $newestFirst > 0 ? array_reverse(array_slice($orderIds, -$newestFirst)) : [];
-        $position = (int) get_option(self::POSITION_OPTION, 0);
-        $start = count($orderIds);
-        foreach ($orderIds as $index => $orderId) {
-            if ($orderId > $position) {
-                $start = $index;
-                break;
-            }
-        }
-        $fromPosition = array_merge(array_slice($orderIds, $start), array_slice($orderIds, 0, $start));
+
+        // The second part goes in cycles: a cycle runs up to the highest id open when it began, then
+        // the next starts with the oldest. Orders newer than that wait for the next cycle (the first
+        // part checks them meanwhile), so orders arriving faster than a run gets through cannot keep
+        // a cycle from ending.
+        $state = get_option(self::POSITION_OPTION);
+        $position = is_array($state) ? (int) ($state['after'] ?? 0) : 0;
+        $cycleEnd = is_array($state) ? (int) ($state['upTo'] ?? 0) : 0;
+        $highest = $orderIds === [] ? 0 : $orderIds[count($orderIds) - 1];
+        $restOfCycle = array_values(array_filter(
+            $orderIds,
+            static fn (int $orderId): bool => $orderId > $position && $orderId <= $cycleEnd
+        ));
 
         // The accounts asked in this run, answered or not: with the node down, every open order
         // on an account would otherwise ask again, one failing request per order.
@@ -212,30 +219,39 @@ final class SettlePendingOrders
             $checked[$orderId] = true;
         }
 
+        // The rest of the current cycle, then a new cycle from the oldest, up to the highest id open now.
         $first = true;
-        foreach ($fromPosition as $orderId) {
-            if (isset($checked[$orderId])) {
-                continue;
+        foreach ([$restOfCycle, $orderIds] as $part => $ids) {
+            if ($part === 1) {
+                $position = 0;
+                $cycleEnd = $highest;
             }
-            if (!$first && $now() >= $deadline) {
-                update_option(self::POSITION_OPTION, $position, false);
-                self::stopAtBudget($logger, count($orderIds), $position);
-                return;
+            foreach ($ids as $orderId) {
+                if (isset($checked[$orderId])) {
+                    continue;
+                }
+                if (!$first && $now() >= $deadline) {
+                    update_option(self::POSITION_OPTION, ['after' => $position, 'upTo' => $cycleEnd], false);
+                    self::stopAtBudget($logger, count($orderIds), $position, $cycleEnd);
+                    return;
+                }
+                $first = false;
+                $settleOrder($orderId);
+                $checked[$orderId] = true;
+                $position = $orderId;
             }
-            $first = false;
-            $settleOrder($orderId);
-            $position = $orderId;
         }
 
-        // Every open order checked: the next run starts again with the oldest.
+        // Every open order checked: the next run starts a new cycle with the oldest.
         delete_option(self::POSITION_OPTION);
     }
 
-    private static function stopAtBudget(LoggerInterface $logger, int $openOrders, int $position): void
+    private static function stopAtBudget(LoggerInterface $logger, int $openOrders, int $position, int $cycleEnd): void
     {
         $logger->info('LedgerDirect: the settlement run reached its time budget; the next run carries on', [
             'open_orders' => $openOrders,
             'next_run_from_after' => $position,
+            'cycle_up_to' => $cycleEnd,
         ]);
     }
 }

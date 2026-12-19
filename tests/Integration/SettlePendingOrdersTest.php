@@ -34,6 +34,14 @@ class SettlePendingOrdersTest extends TestCase
         delete_option(SettlePendingOrders::POSITION_OPTION);
     }
 
+    /** The id the next run carries on after, or null when no position is stored. */
+    private static function position(): ?int
+    {
+        $state = get_option(SettlePendingOrders::POSITION_OPTION);
+
+        return is_array($state) ? (int) $state['after'] : null;
+    }
+
     /** A clock that moves on one second each time it is read. */
     private static function steppingClock(): \Closure
     {
@@ -178,7 +186,7 @@ class SettlePendingOrdersTest extends TestCase
         SettlePendingOrders::settle(1.5, self::steppingClock());
 
         $this->assertTrue(wc_get_order($paidOrder->get_id())->is_paid());
-        $this->assertSame($unpaidOrders[0]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
+        $this->assertSame($unpaidOrders[0]->get_id(), self::position());
         $this->assertSame('pending', wc_get_order($unpaidOrders[1]->get_id())->get_status());
     }
 
@@ -230,7 +238,7 @@ class SettlePendingOrdersTest extends TestCase
         SettlePendingOrders::settle(3.5, self::steppingClock(), 2);
 
         $this->assertFalse(wc_get_order($orders[3]->get_id())->is_paid(), 'not reached by the first run');
-        $this->assertSame($orders[2]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
+        $this->assertSame($orders[2]->get_id(), self::position());
 
         // The second run: the 6th and 5th, then after the position the 4th, and the 1st and 2nd.
         SettlePendingOrders::settle(3.5, self::steppingClock(), 2);
@@ -238,12 +246,48 @@ class SettlePendingOrdersTest extends TestCase
         $paidOrder = wc_get_order($orders[3]->get_id());
         $this->assertTrue($paidOrder->is_paid(), 'reached by the second run');
         $this->assertSame('HASH-BACKLOG', $paidOrder->get_transaction_id());
-        $this->assertSame($orders[1]->get_id(), (int) get_option(SettlePendingOrders::POSITION_OPTION));
+        $this->assertSame($orders[1]->get_id(), self::position());
 
         // Time for all of them: every order checked, the position is cleared.
         SettlePendingOrders::settle(100.0, self::steppingClock(), 2);
 
         $this->assertFalse(get_option(SettlePendingOrders::POSITION_OPTION));
+    }
+
+    /**
+     * New unpaid orders arrive faster than a run gets through the older ones. A cycle still ends at
+     * the highest id open when it began and the next one starts with the oldest, so an old order
+     * paid after the first run passed it is reached again, here on the third run.
+     */
+    public function testNewOrdersArrivingFasterThanARunCannotHoldBackACycle(): void
+    {
+        $service = ServiceFactory::getInstance()->getOrderTransactionService();
+        $newOrders = function (int $count) use ($service): void {
+            for ($i = 0; $i < $count; $i++) {
+                $service->prepareOrderForXrpl($this->pendingOrder(), 'xrp');
+            }
+        };
+
+        $oldOrder = $this->pendingOrder();
+        $oldIntent = $service->prepareOrderForXrpl($oldOrder, 'xrp');
+        $newOrders(3);
+
+        // No newest part, time for two orders a run (deadline 2.5: the first order without a
+        // reading, the second at 2, the clock reads 3 before a third).
+        SettlePendingOrders::settle(1.5, self::steppingClock(), 0);
+
+        // Paid after the first run checked it; three new orders before each later run.
+        $this->network->addXrpPayment($oldIntent->destinationTag, '200000000', 'HASH-OLD');
+        $newOrders(3);
+        SettlePendingOrders::settle(1.5, self::steppingClock(), 0);
+        $this->assertFalse(wc_get_order($oldOrder->get_id())->is_paid(), 'the second run ends the first cycle');
+
+        $newOrders(3);
+        SettlePendingOrders::settle(1.5, self::steppingClock(), 0);
+
+        $oldOrder = wc_get_order($oldOrder->get_id());
+        $this->assertTrue($oldOrder->is_paid(), 'the third run starts the next cycle with the oldest');
+        $this->assertSame('HASH-OLD', $oldOrder->get_transaction_id());
     }
 
     /**
