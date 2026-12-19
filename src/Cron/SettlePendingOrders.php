@@ -9,6 +9,7 @@ use Hardcastle\LedgerDirect\Chain\SupportedChains;
 use Hardcastle\LedgerDirect\Service\ServiceFactory;
 use Hardcastle\LedgerDirect\Woocommerce\LedgerDirectPaymentGateway;
 use Hardcastle\LedgerDirect\Woocommerce\PaymentIncompleteStatus;
+use Psr\Log\LoggerInterface;
 use Throwable;
 use WC_Order;
 
@@ -28,7 +29,23 @@ final class SettlePendingOrders
 
     public const INTERVAL_SECONDS = 5 * MINUTE_IN_SECONDS;
 
-    private const BATCH_SIZE = 25;
+    /**
+     * How long one run may spend on the open orders. Action Scheduler gives an action about 30
+     * seconds; a run that reaches its budget leaves the rest to the next run.
+     */
+    public const TIME_BUDGET_SECONDS = 20;
+
+    /**
+     * The newest open orders, checked first on every run, in at most half the budget: a customer is
+     * likeliest to have just paid one of them.
+     */
+    public const NEWEST_FIRST = 50;
+
+    /**
+     * Where the last run stopped: 'after', the id of the last order it checked in its cycle, and
+     * 'upTo', the highest id open when that cycle began. The next run carries on after 'after'.
+     */
+    public const POSITION_OPTION = 'ledger_direct_settlement_position';
 
     /** Rechecking the schedule on every request would be a query per request. */
     private const SCHEDULED_TRANSIENT = 'ledger_direct_settlement_scheduled';
@@ -67,20 +84,60 @@ final class SettlePendingOrders
 
     public static function run(): void
     {
+        self::settle(self::TIME_BUDGET_SECONDS, static fn (): float => microtime(true));
+    }
+
+    /**
+     * One run with the given budget and clock; run() is this with the real ones.
+     *
+     * @internal
+     * @param callable(): float $now Seconds, as microtime(true) gives them.
+     */
+    public static function settle(float $budgetSeconds, callable $now, int $newestFirst = self::NEWEST_FIRST): void
+    {
+        $startedAt = $now();
+        $deadline = $startedAt + $budgetSeconds;
+        $newestDeadline = $startedAt + $budgetSeconds / 2;
         $factory = ServiceFactory::getInstance();
         $service = $factory->getOrderTransactionService();
         $logger = $factory->getLogger();
 
-        $orders = wc_get_orders([
+        // Every open order, not the oldest few: a shop that cancels no unpaid order keeps them all
+        // pending, and a paid order behind them must still be reached. Matching an order reads the
+        // local transaction table only; the node is asked once per account, below. The ids are read
+        // up front, so an order that settles during the run does not shift the ones after it.
+        $found = wc_get_orders([
             // Pending, and the orders a short or wrong payment already moved on.
             'status' => ['pending', PaymentIncompleteStatus::STATUS],
             'payment_method' => LedgerDirectPaymentGateway::ID,
-            'limit' => self::BATCH_SIZE,
-            'orderby' => 'date',
-            'order' => 'ASC',
+            'limit' => -1,
+            'return' => 'ids',
         ]);
+        $orderIds = is_array($found) ? array_map('intval', $found) : [];
+        sort($orderIds);
 
-        $synced = [];
+        // The newest orders first, in at most half the budget; then every open order from where the
+        // last run ran out of time, those the first part checked aside. A backlog of unpaid orders
+        // larger than one run can check delays an order by a run or more; it keeps none of them
+        // from being reached.
+        $newest = $newestFirst > 0 ? array_reverse(array_slice($orderIds, -$newestFirst)) : [];
+
+        // The second part goes in cycles: a cycle runs up to the highest id open when it began, then
+        // the next starts with the oldest. Orders newer than that wait for the next cycle (the first
+        // part checks them meanwhile), so orders arriving faster than a run gets through cannot keep
+        // a cycle from ending.
+        $state = get_option(self::POSITION_OPTION);
+        $position = is_array($state) ? (int) ($state['after'] ?? 0) : 0;
+        $cycleEnd = is_array($state) ? (int) ($state['upTo'] ?? 0) : 0;
+        $highest = $orderIds === [] ? 0 : $orderIds[count($orderIds) - 1];
+        $restOfCycle = array_values(array_filter(
+            $orderIds,
+            static fn (int $orderId): bool => $orderId > $position && $orderId <= $cycleEnd
+        ));
+
+        // The accounts asked in this run, answered or not: with the node down, every open order
+        // on an account would otherwise ask again, one failing request per order.
+        $asked = [];
 
         // The configured receiving account of every carried chain is synced on every run,
         // open orders or not: a payment on an order the merchant has already cancelled would
@@ -94,9 +151,9 @@ final class SettlePendingOrders
             }
             $network = $config->getNetwork($chain);
             $account = $config->getDestinationAccount($chain);
+            $asked[$chain . ':' . $network . ':' . $account] = true;
             try {
                 $factory->getSyncService($chain)->syncTransactions($account, $network);
-                $synced[$chain . ':' . $network . ':' . $account] = true;
             } catch (Throwable $exception) {
                 $logger->warning('LedgerDirect: could not sync the configured receiving account', [
                     'chain' => $chain,
@@ -107,24 +164,35 @@ final class SettlePendingOrders
             }
         }
 
-        foreach ($orders as $order) {
+        $settleOrder = static function (int $orderId) use ($factory, $service, $logger, &$asked): void {
+            $order = wc_get_order($orderId);
             if (!$order instanceof WC_Order) {
-                continue;
+                return;
             }
 
             try {
                 $intent = $service->readPaymentIntent($order);
 
                 if ($intent === null) {
-                    continue;
+                    return;
                 }
 
-                // One sync per destination account per run, however many
-                // orders are waiting on it.
+                // One sync per destination account per run, however many orders are waiting
+                // on it. A sync that fails leaves the order to be matched against what the
+                // table already holds.
                 $syncKey = $intent->chain . ':' . $intent->network . ':' . $intent->destinationAccount;
-                if (!isset($synced[$syncKey])) {
-                    $factory->getSyncService($intent->chain)->syncTransactions($intent->destinationAccount, $intent->network);
-                    $synced[$syncKey] = true;
+                if (!isset($asked[$syncKey])) {
+                    $asked[$syncKey] = true;
+                    try {
+                        $factory->getSyncService($intent->chain)->syncTransactions($intent->destinationAccount, $intent->network);
+                    } catch (Throwable $exception) {
+                        $logger->warning('LedgerDirect: could not sync the receiving account of open orders', [
+                            'chain' => $intent->chain,
+                            'account' => $intent->destinationAccount,
+                            'network' => $intent->network,
+                            'exception' => $exception->getMessage(),
+                        ]);
+                    }
                 }
 
                 $fulfilled = $service->syncOrderTransactionWithXrpl($order, false);
@@ -138,6 +206,52 @@ final class SettlePendingOrders
                     'exception' => $exception->getMessage(),
                 ]);
             }
+        };
+
+        // Each part checks at least one order, however short the budget: the position moves on
+        // every run.
+        $checked = [];
+        foreach ($newest as $index => $orderId) {
+            if ($index > 0 && $now() >= $newestDeadline) {
+                break;
+            }
+            $settleOrder($orderId);
+            $checked[$orderId] = true;
         }
+
+        // The rest of the current cycle, then a new cycle from the oldest, up to the highest id open now.
+        $first = true;
+        foreach ([$restOfCycle, $orderIds] as $part => $ids) {
+            if ($part === 1) {
+                $position = 0;
+                $cycleEnd = $highest;
+            }
+            foreach ($ids as $orderId) {
+                if (isset($checked[$orderId])) {
+                    continue;
+                }
+                if (!$first && $now() >= $deadline) {
+                    update_option(self::POSITION_OPTION, ['after' => $position, 'upTo' => $cycleEnd], false);
+                    self::stopAtBudget($logger, count($orderIds), $position, $cycleEnd);
+                    return;
+                }
+                $first = false;
+                $settleOrder($orderId);
+                $checked[$orderId] = true;
+                $position = $orderId;
+            }
+        }
+
+        // Every open order checked: the next run starts a new cycle with the oldest.
+        delete_option(self::POSITION_OPTION);
+    }
+
+    private static function stopAtBudget(LoggerInterface $logger, int $openOrders, int $position, int $cycleEnd): void
+    {
+        $logger->info('LedgerDirect: the settlement run reached its time budget; the next run carries on', [
+            'open_orders' => $openOrders,
+            'next_run_from_after' => $position,
+            'cycle_up_to' => $cycleEnd,
+        ]);
     }
 }
