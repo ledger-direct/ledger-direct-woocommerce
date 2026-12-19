@@ -28,8 +28,6 @@ final class SettlePendingOrders
 
     public const INTERVAL_SECONDS = 5 * MINUTE_IN_SECONDS;
 
-    private const BATCH_SIZE = 25;
-
     /** Rechecking the schedule on every request would be a query per request. */
     private const SCHEDULED_TRANSIENT = 'ledger_direct_settlement_scheduled';
 
@@ -71,16 +69,23 @@ final class SettlePendingOrders
         $service = $factory->getOrderTransactionService();
         $logger = $factory->getLogger();
 
-        $orders = wc_get_orders([
+        // Every open order, not the oldest few: a shop that cancels no unpaid order keeps them all
+        // pending, and a paid order behind them would never be reached. Matching an order reads the
+        // local transaction table only; the node is asked once per account, below. The ids are read
+        // up front, so an order that settles during the run does not shift the ones after it.
+        $orderIds = wc_get_orders([
             // Pending, and the orders a short or wrong payment already moved on.
             'status' => ['pending', PaymentIncompleteStatus::STATUS],
             'payment_method' => LedgerDirectPaymentGateway::ID,
-            'limit' => self::BATCH_SIZE,
+            'limit' => -1,
             'orderby' => 'date',
             'order' => 'ASC',
+            'return' => 'ids',
         ]);
 
-        $synced = [];
+        // The accounts asked in this run, answered or not: with the node down, every open order
+        // on an account would otherwise ask again, one failing request per order.
+        $asked = [];
 
         // The configured receiving account of every carried chain is synced on every run,
         // open orders or not: a payment on an order the merchant has already cancelled would
@@ -94,9 +99,9 @@ final class SettlePendingOrders
             }
             $network = $config->getNetwork($chain);
             $account = $config->getDestinationAccount($chain);
+            $asked[$chain . ':' . $network . ':' . $account] = true;
             try {
                 $factory->getSyncService($chain)->syncTransactions($account, $network);
-                $synced[$chain . ':' . $network . ':' . $account] = true;
             } catch (Throwable $exception) {
                 $logger->warning('LedgerDirect: could not sync the configured receiving account', [
                     'chain' => $chain,
@@ -107,7 +112,8 @@ final class SettlePendingOrders
             }
         }
 
-        foreach ($orders as $order) {
+        foreach ($orderIds as $orderId) {
+            $order = wc_get_order($orderId);
             if (!$order instanceof WC_Order) {
                 continue;
             }
@@ -119,12 +125,22 @@ final class SettlePendingOrders
                     continue;
                 }
 
-                // One sync per destination account per run, however many
-                // orders are waiting on it.
+                // One sync per destination account per run, however many orders are waiting
+                // on it. A sync that fails leaves the order to be matched against what the
+                // table already holds.
                 $syncKey = $intent->chain . ':' . $intent->network . ':' . $intent->destinationAccount;
-                if (!isset($synced[$syncKey])) {
-                    $factory->getSyncService($intent->chain)->syncTransactions($intent->destinationAccount, $intent->network);
-                    $synced[$syncKey] = true;
+                if (!isset($asked[$syncKey])) {
+                    $asked[$syncKey] = true;
+                    try {
+                        $factory->getSyncService($intent->chain)->syncTransactions($intent->destinationAccount, $intent->network);
+                    } catch (Throwable $exception) {
+                        $logger->warning('LedgerDirect: could not sync the receiving account of open orders', [
+                            'chain' => $intent->chain,
+                            'account' => $intent->destinationAccount,
+                            'network' => $intent->network,
+                            'exception' => $exception->getMessage(),
+                        ]);
+                    }
                 }
 
                 $fulfilled = $service->syncOrderTransactionWithXrpl($order, false);
