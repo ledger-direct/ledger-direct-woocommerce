@@ -35,10 +35,25 @@ function _manually_load_plugin() {
     if ( file_exists( WP_PLUGIN_DIR . '/ledger-direct/ledger-direct.php' ) ) {
         wp_register_plugin_realpath( WP_PLUGIN_DIR . '/ledger-direct/ledger-direct.php' );
     }
+    $GLOBALS['ledger_direct_tests_woocommerce_first'] = class_exists( 'WooCommerce', false );
     require dirname( dirname( __FILE__ ) ) . '/ledger-direct.php';
 }
 
 tests_add_filter( 'muplugins_loaded', '_manually_load_plugin' );
+
+/**
+ * What exists when init starts, before any other callback: PluginLoadTest checks that no gateway
+ * was built before it.
+ */
+function _record_ledger_direct_before_init() {
+    $gateway = 'Hardcastle\LedgerDirect\Woocommerce\LedgerDirectPaymentGateway';
+    $GLOBALS['ledger_direct_tests_before_init'] = [
+        'gateway'   => class_exists( $gateway, false ) && $gateway::$_instance !== null,
+        'save_hook' => has_action( 'woocommerce_update_options_payment_gateways_ledger-direct' ),
+    ];
+}
+
+tests_add_filter( 'init', '_record_ledger_direct_before_init', PHP_INT_MIN );
 
 /**
  * Create the plugin's tables once WordPress core (and dbDelta) is available.
