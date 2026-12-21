@@ -1,7 +1,7 @@
 === Ledger Direct ===
 Contributors: ledgerdirect, alexanderbuzz
 Tags: xrpl, xrp, rlusd, usdc, xahau
-Stable tag: 1.8.3
+Stable tag: 1.8.4
 Requires at least: 6.7
 Tested up to: 7.2
 Requires PHP: 8.2
@@ -72,7 +72,7 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 
 == Changelog ==
 
-= Unreleased =
+= 1.8.4 =
 * Orders are written by one request at a time: a status check that overlaps the booking no longer removes the order's transaction ID and paid date, and a page loaded before the booking no longer changes the order's payment record or status.
 
 = 1.8.3 =
