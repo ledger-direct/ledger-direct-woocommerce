@@ -1,7 +1,7 @@
 === Ledger Direct ===
 Contributors: ledgerdirect, alexanderbuzz
 Tags: xrpl, xrp, rlusd, usdc, xahau
-Stable tag: 1.8.2
+Stable tag: 1.8.3
 Requires at least: 6.7
 Tested up to: 7.2
 Requires PHP: 8.2
@@ -72,7 +72,7 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 
 == Changelog ==
 
-= Unreleased =
+= 1.8.3 =
 * WordPress no longer reports the plugin's translations as loaded too early, in the admin and on sites that load WooCommerce before the plugin.
 * The background job reaches every open LedgerDirect order, not only the 25 oldest: each run checks the newest first and carries on with the older ones where the last run stopped; when the ledger node does not answer, it asks once per account and run.
 
