@@ -459,4 +459,241 @@ class OrderTransactionServiceTest extends TestCase
         $this->assertSame(0, $saves);
         $this->assertSame($modifiedBefore, wc_get_order($order->get_id())->get_date_modified()?->getTimestamp());
     }
+
+    /**
+     * The background job, in another process: it takes the order's lock on a connection of its
+     * own, reads the order fresh and books it. Returns false when the lock was taken, as the
+     * job's completePayment() would.
+     */
+    private function bookInAnotherProcess(int $orderId, string $hash): bool
+    {
+        $lock = OrderTransactionService::paymentLockName($orderId);
+        $other = new \wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+
+        try {
+            if ($other->get_var($other->prepare('SELECT GET_LOCK(%s, 0)', $lock)) !== '1') {
+                return false;
+            }
+
+            clean_post_cache($orderId);
+            $order = wc_get_order($orderId);
+            $fulfilled = $this->service->readPaymentIntent($order)->withFulfillment($hash, 200.0, 'CTID');
+            $order->update_meta_data(LedgerDirect::META_KEY, $fulfilled->toArray());
+            $order->payment_complete($hash);
+            $other->get_var($other->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+
+            return true;
+        } finally {
+            $other->close();
+        }
+    }
+
+    /**
+     * Runs $whileSaving once, at the moment this request, saving the order, is about to delete the
+     * order's empty transaction id: WooCommerce has decided by then which rows to delete.
+     */
+    private static function onDeletingTheTransactionId(int $orderId, callable $whileSaving): void
+    {
+        $fired = false;
+        add_filter('delete_post_metadata', static function ($check, $objectId, $metaKey) use ($orderId, $whileSaving, &$fired) {
+            if (!$fired && (int) $objectId === $orderId && $metaKey === '_transaction_id') {
+                $fired = true;
+                $whileSaving();
+            }
+
+            return $check;
+        }, 10, 3);
+    }
+
+    private function assertBooked(int $orderId, string $hash): void
+    {
+        clean_post_cache($orderId);
+        $order = wc_get_order($orderId);
+
+        $this->assertTrue($order->is_paid(), 'the order is paid');
+        $this->assertSame($hash, $order->get_transaction_id(), 'the transaction id stays');
+        $this->assertNotNull($order->get_date_paid(), 'the paid date stays');
+    }
+
+    /**
+     * E2E on 1.8.3, PS-05 on Xahau: the order read paid without a transaction id. The status
+     * poll stores what its sync found while the background job books the order.
+     */
+    public function testAPollSavingTheOrderWhileTheJobBooksItKeepsTheBooking(): void
+    {
+        $order = $this->order();
+        $intent = $this->service->prepareOrderForXrpl($order, 'xrp');
+        $this->network->addXrpPayment($intent->destinationTag, '200000000', 'HASH-BOOKED');
+        $polled = wc_get_order($order->get_id());
+
+        $bookedMeanwhile = null;
+        self::onDeletingTheTransactionId($order->get_id(), function () use ($order, &$bookedMeanwhile): void {
+            $bookedMeanwhile = $this->bookInAnotherProcess($order->get_id(), 'HASH-BOOKED');
+        });
+
+        $this->service->syncOrderTransactionWithXrpl($polled);
+
+        $this->assertNotNull($bookedMeanwhile, 'the job ran while the poll saved the order');
+        if ($bookedMeanwhile === false) {
+            // The poll held the order: the job books it on its next run.
+            $this->assertTrue($this->bookInAnotherProcess($order->get_id(), 'HASH-BOOKED'));
+        }
+        $this->assertBooked($order->get_id(), 'HASH-BOOKED');
+        $this->assertSame(1, self::recordRows($order->get_id()));
+    }
+
+    /**
+     * A poll that found only a part of the payment, and stores that after the job booked the
+     * order, must not move it back to "incomplete" or overwrite its payment record.
+     */
+    public function testAPollThatSawAPartOfThePaymentDoesNotMoveABookedOrderBack(): void
+    {
+        $order = $this->order();
+        $intent = $this->service->prepareOrderForXrpl($order, 'xrp');
+        $this->network->addXrpPayment($intent->destinationTag, '100000000', 'HASH-HALF');
+
+        $polled = wc_get_order($order->get_id());
+        $this->service->readPaymentIntent($polled);
+        $this->assertTrue($this->bookInAnotherProcess($order->get_id(), 'HASH-BOOKED'));
+
+        $this->service->syncOrderTransactionWithXrpl($polled);
+
+        $this->assertBooked($order->get_id(), 'HASH-BOOKED');
+        $this->assertFalse(wc_get_order($order->get_id())->has_status(PaymentIncompleteStatus::STATUS));
+        $this->assertSame('HASH-BOOKED', $this->service->readPaymentIntent(wc_get_order($order->get_id()))->hash);
+        $this->assertSame(1, self::recordRows($order->get_id()));
+    }
+
+    /** The customer asks for a new amount on a page loaded before the job booked the order. */
+    public function testARefreshFromAPageLoadedBeforeABookingQuotesNothingNew(): void
+    {
+        $order = $this->order();
+        $expired = $this->service->prepareOrderForXrpl($order, 'xrp')->toArray();
+        $expired['expiry'] = time() - 10;
+        $order->update_meta_data(LedgerDirect::META_KEY, $expired);
+        $order->save();
+
+        $page = wc_get_order($order->get_id());
+        $stale = $this->service->readPaymentIntent($page);
+        $this->assertTrue($this->bookInAnotherProcess($order->get_id(), 'HASH-BOOKED'));
+
+        $this->service->refreshExpiredQuote($page, $stale);
+
+        $this->assertBooked($order->get_id(), 'HASH-BOOKED');
+        $this->assertSame('HASH-BOOKED', $this->service->readPaymentIntent(wc_get_order($order->get_id()))->hash);
+        $this->assertSame(1, self::recordRows($order->get_id()));
+    }
+
+    /** Runs $body while another process holds the order's lock. */
+    private static function whileAnotherProcessHoldsTheOrder(int $orderId, callable $body): void
+    {
+        $lock = OrderTransactionService::paymentLockName($orderId);
+        $other = new \wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+        self::assertSame('1', $other->get_var($other->prepare('SELECT GET_LOCK(%s, 0)', $lock)));
+
+        try {
+            $body();
+        } finally {
+            $other->get_var($other->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+            $other->close();
+        }
+    }
+
+    private static function recordRows(int $orderId): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s", $orderId, LedgerDirect::META_KEY));
+    }
+
+    public function testASyncThatFindsTheOrderHeldAnswersWithoutStoringAndTheNextOneStores(): void
+    {
+        $order = $this->order();
+        $intent = $this->service->prepareOrderForXrpl($order, 'xrp');
+        $this->network->addXrpPayment($intent->destinationTag, '100000000', 'HASH-HALF');
+
+        self::whileAnotherProcessHoldsTheOrder($order->get_id(), function () use ($order): void {
+            $found = $this->service->syncOrderTransactionWithXrpl(wc_get_order($order->get_id()));
+
+            $this->assertSame('HASH-HALF', $found->hash, 'the poll answers from what it found');
+            $this->assertNull($this->service->readPaymentIntent(wc_get_order($order->get_id()))->hash, 'nothing is stored');
+            $this->assertTrue(wc_get_order($order->get_id())->has_status('pending'));
+        });
+
+        $this->service->syncOrderTransactionWithXrpl(wc_get_order($order->get_id()), false);
+
+        $this->assertSame('HASH-HALF', $this->service->readPaymentIntent(wc_get_order($order->get_id()))->hash);
+        $this->assertTrue(wc_get_order($order->get_id())->has_status(PaymentIncompleteStatus::STATUS));
+        $this->assertSame(1, self::recordRows($order->get_id()));
+    }
+
+    public function testAQuoteForAnOrderAnotherRunHoldsIsRefusedAndStoresNothing(): void
+    {
+        $order = $this->order();
+        $intent = $this->service->prepareOrderForXrpl($order, 'xrp');
+
+        $refused = null;
+        self::whileAnotherProcessHoldsTheOrder($order->get_id(), function () use ($order, &$refused): void {
+            try {
+                $this->service->prepareOrderForXrpl(wc_get_order($order->get_id()), 'rlusd');
+            } catch (\RuntimeException $exception) {
+                $refused = $exception;
+            }
+        });
+
+        $this->assertInstanceOf(\RuntimeException::class, $refused);
+        $this->assertSame($intent->toArray(), $this->service->readPaymentIntent(wc_get_order($order->get_id()))->toArray());
+    }
+
+    /**
+     * A sync whose write found the order held has not stored its record; the booking stores it,
+     * so the order's transaction id and its payment record name the same transaction.
+     */
+    public function testTheBookingStoresTheRecordItBooksWith(): void
+    {
+        $order = $this->order();
+        $fulfilled = $this->service->prepareOrderForXrpl($order, 'xrp')->withFulfillment('HASH-BOOKED', 200.0, 'CTID');
+
+        $this->assertTrue($this->service->completePayment(wc_get_order($order->get_id()), $fulfilled));
+
+        $booked = wc_get_order($order->get_id());
+        $this->assertSame('HASH-BOOKED', $booked->get_transaction_id());
+        $this->assertSame($fulfilled->toArray(), $this->service->readPaymentIntent($booked)->toArray());
+        $this->assertSame(1, self::recordRows($order->get_id()));
+    }
+
+    /** A record stored as settled stays, and the booking names its transaction. */
+    public function testTheBookingKeepsARecordStoredAsSettled(): void
+    {
+        $order = $this->order();
+        $stored = $this->service->prepareOrderForXrpl($order, 'xrp')->withFulfillment('HASH-STORED', 200.0, 'CTID');
+        $order->update_meta_data(LedgerDirect::META_KEY, $stored->toArray());
+        $order->save();
+
+        $this->assertTrue($this->service->completePayment(wc_get_order($order->get_id()), $stored->withFulfillment('HASH-OTHER', 200.0, 'CTID')));
+
+        $booked = wc_get_order($order->get_id());
+        $this->assertSame('HASH-STORED', $booked->get_transaction_id());
+        $this->assertSame('HASH-STORED', $this->service->readPaymentIntent($booked)->hash);
+    }
+
+    /**
+     * The merchant closes the order while a poll is under way: a part of the payment the poll
+     * found is stored, the order stays closed.
+     */
+    public function testAPartOfThePaymentStoredOnAClosedOrderLeavesItClosed(): void
+    {
+        $order = $this->order();
+        $intent = $this->service->prepareOrderForXrpl($order, 'xrp');
+        $this->network->addXrpPayment($intent->destinationTag, '100000000', 'HASH-HALF');
+
+        $polled = wc_get_order($order->get_id());
+        $this->service->readPaymentIntent($polled);
+        wc_get_order($order->get_id())->update_status('cancelled');
+
+        $this->service->syncOrderTransactionWithXrpl($polled);
+
+        $this->assertTrue(wc_get_order($order->get_id())->has_status('cancelled'));
+        $this->assertSame('HASH-HALF', $this->service->readPaymentIntent(wc_get_order($order->get_id()))->hash);
+    }
 }
