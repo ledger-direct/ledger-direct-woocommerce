@@ -12,7 +12,7 @@
  * Requires PHP: 8.2
  * Requires Plugins: woocommerce
  * WC requires at least: 8.6.1
- * WC tested up to: 11.1
+ * WC tested up to: 11.4
  * License: MIT
  *
  * @package LedgerDirect
