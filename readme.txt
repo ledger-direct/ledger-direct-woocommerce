@@ -72,6 +72,9 @@ The payment page's script and stylesheet (`public/js/ledger-direct-payment-ui/pa
 
 == Changelog ==
 
+= Unreleased =
+* Orders are written by one request at a time: a status check that overlaps the booking no longer removes the order's transaction ID and paid date, and a page loaded before the booking no longer changes the order's payment record or status.
+
 = 1.8.3 =
 * WordPress no longer reports the plugin's translations as loaded too early, in the admin and on sites that load WooCommerce before the plugin.
 * The background job reaches every open LedgerDirect order, not only the 25 oldest: each run checks the newest first and carries on with the older ones where the last run stopped; when the ledger node does not answer, it asks once per account and run.

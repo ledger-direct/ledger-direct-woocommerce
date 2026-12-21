@@ -17,6 +17,7 @@ use InvalidArgumentException;
 use LedgerDirect;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use RuntimeException;
 use Throwable;
 use WC_Order;
 
@@ -34,6 +35,9 @@ use WC_Order;
  */
 class OrderTransactionService
 {
+    /** Seconds a booking or a new quote waits for another run's write to the same order. */
+    private const LOCK_WAIT_SECONDS = 3;
+
     private ServiceFactory $services;
 
     private SettlementPolicy $settlementPolicy;
@@ -67,8 +71,21 @@ class OrderTransactionService
      * @throws InvalidArgumentException for a payment type no carried chain has
      * @throws \Hardcastle\LedgerDirect\Core\Payment\AssetNotAcceptedException
      * @throws \Hardcastle\LedgerDirect\Core\Price\PriceUnavailableException
+     * @throws RuntimeException when another run holds the order for longer than the wait
      */
     public function prepareOrderForXrpl(WC_Order $order, string $paymentType): PaymentIntent
+    {
+        // An order another run booked meanwhile keeps the record it was booked with.
+        return $this->storeQuote($order, $this->quote($order, $paymentType), static fn (WC_Order $current): bool => !$current->is_paid());
+    }
+
+    /**
+     * A new quote for the order, not yet stored. The price is asked here, outside the order's
+     * lock: an oracle that answers slowly holds no booking up.
+     *
+     * @throws InvalidArgumentException for a payment type no carried chain has
+     */
+    private function quote(WC_Order $order, string $paymentType): PaymentIntent
     {
         $chainAndAsset = SupportedChains::chainAndAssetFor($paymentType);
         if ($chainAndAsset === null) {
@@ -76,62 +93,114 @@ class OrderTransactionService
         }
         [$chain, $asset] = $chainAndAsset;
 
-        $intent = $this->services->getPaymentIntentService($chain->chain)->quoteForOrder(
+        return $this->services->getPaymentIntentService($chain->chain)->quoteForOrder(
             (float) $order->get_total(),
             $order->get_currency(),
             $asset->code,
             $this->readReusablePaymentIntent($order, $chain->chain)
         );
-
-        $this->persistPaymentIntent($order, $intent);
-
-        return $intent;
     }
 
     /**
-     * Re-quotes an expired, still unpaid intent in place: same destination
-     * account and tag, fresh rate, amount and expiry. Returns the intent
-     * to display, which is the existing one while it is valid or fulfilled.
+     * Stores a new quote on the order as it is now, if $stillWanted says so for it. Returns the
+     * intent the order holds afterwards: the new quote, or the record it kept.
+     *
+     * @param callable(WC_Order): bool $stillWanted
+     * @throws RuntimeException when another run holds the order for longer than the wait
      */
+    private function storeQuote(WC_Order $order, PaymentIntent $quote, callable $stillWanted): PaymentIntent
+    {
+        $held = $this->underOrderLock($order->get_id(), self::LOCK_WAIT_SECONDS, function (WC_Order $current) use ($quote, $stillWanted): PaymentIntent {
+            if (!$stillWanted($current)) {
+                return $this->readPaymentIntentOrNull($current) ?? $quote;
+            }
+
+            $this->persistPaymentIntent($current, $quote);
+
+            return $quote;
+        });
+        $this->showStoredRecord($order);
+
+        if (!$held instanceof PaymentIntent) {
+            throw new RuntimeException('Another request is writing this order; the quote was not stored.');
+        }
+
+        return $held;
+    }
+
     /**
      * Marks the order paid, exactly once. Every path to "paid" comes through here.
      *
-     * Holds a per-order database lock from the check to the booking and reads the order again
-     * inside it, so the decision does not rest on an object loaded earlier. Without the lock
-     * another run is booking this order right now: nothing to do, the next status check reports
-     * the result. A server that cannot give the lock at all (GET_LOCK answers NULL) must not leave
-     * paid orders open, so the booking then goes ahead unprotected, with a warning.
+     * Decides on the order as it is inside its lock (underOrderLock()), not on an object loaded
+     * earlier. The record the order is booked with goes into the same save as the booking, so
+     * that the order's transaction id and its payment record name the same transaction, also
+     * when a sync could not store its record because the lock was taken. A record already
+     * stored as settled is kept, and the booking names its transaction.
+     *
+     * Another run that holds the lock for longer than the wait leaves the order to the next
+     * status check or the background job.
      *
      * @return bool whether this call booked the order
      */
     public function completePayment(WC_Order $order, PaymentIntent $fulfilled): bool
     {
-        global $wpdb;
-
-        $lock = self::paymentLockName($order->get_id());
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, not data
-        $acquired = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock));
-
-        if ($acquired === '0') {
-            return false;
-        }
-
-        if ($acquired === null) {
-            $this->logger->warning('LedgerDirect: no database lock available, booking the payment without one', [
-                'order_id' => $order->get_id(),
-            ]);
-        }
-
-        try {
-            $current = $this->freshOrder($order->get_id());
-
-            if (!$current instanceof WC_Order || !$current->needs_payment()) {
+        return $this->underOrderLock($order->get_id(), self::LOCK_WAIT_SECONDS, function (WC_Order $current) use ($fulfilled): bool {
+            if (!$current->needs_payment()) {
                 return false;
+            }
+
+            $stored = $this->readPaymentIntentOrNull($current);
+            if ($stored !== null && $stored->hash !== null && $this->settlementPolicy->isSettled($stored)) {
+                $fulfilled = $stored;
+            } else {
+                $current->update_meta_data(LedgerDirect::META_KEY, $fulfilled->toArray());
             }
 
             $current->payment_complete((string) $fulfilled->hash);
 
             return true;
+        }, false);
+    }
+
+    /**
+     * Runs $write on the order as the database has it now, under the order's lock, so that no
+     * other LedgerDirect write to the order runs at the same time. WooCommerce saves an order
+     * field by field, from a list of fields it read before: a save that overlaps the booking
+     * can delete the transaction id and paid date the booking has just written, while the
+     * order stays paid. Every write to an order comes through here, and none calls another
+     * from inside.
+     *
+     * A lock another run holds for longer than $waitSeconds, or an order that is gone: nothing
+     * is written, $whenBusy is returned. A server that cannot give the lock at all (GET_LOCK
+     * answers NULL) must not leave paid orders open, so the write then goes ahead unprotected,
+     * with a warning.
+     *
+     * @template T
+     * @param callable(WC_Order): T $write
+     * @return T|mixed
+     */
+    private function underOrderLock(int $orderId, int $waitSeconds, callable $write, mixed $whenBusy = null): mixed
+    {
+        global $wpdb;
+
+        $lock = self::paymentLockName($orderId);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, not data
+        $acquired = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock, $waitSeconds));
+
+        if ($acquired === '0') {
+            return $whenBusy;
+        }
+
+        if ($acquired === null) {
+            $this->logger->warning('LedgerDirect: no database lock available, writing the order without one', [
+                'order_id' => $orderId,
+            ]);
+        }
+
+        try {
+            $current = $this->freshOrder($orderId);
+
+            return $current instanceof WC_Order ? $write($current) : $whenBusy;
         } finally {
             if ($acquired !== null) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, not data
@@ -178,13 +247,30 @@ class OrderTransactionService
         return $exception instanceof PriceUnavailableException;
     }
 
+    /**
+     * Re-quotes an expired, still unpaid intent in place: same destination
+     * account and tag, fresh rate, amount and expiry. Returns the intent
+     * to display, which is the existing one while it is valid or fulfilled.
+     *
+     * Whether the new quote is stored is decided again on the order as it is then: a page
+     * loaded before another run booked the order, or quoted it anew, keeps that run's record.
+     */
     public function refreshExpiredQuote(WC_Order $order, PaymentIntent $intent): PaymentIntent
     {
-        if ($intent->amountPaid !== null || $intent->expiry === null || $intent->expiry > time()) {
+        if (!self::isExpiredAndUnpaid($intent)) {
             return $intent;
         }
 
-        return $this->prepareOrderForXrpl($order, $intent->baseAsset);
+        return $this->storeQuote($order, $this->quote($order, $intent->baseAsset), function (WC_Order $current): bool {
+            $stored = $this->readPaymentIntentOrNull($current);
+
+            return $current->needs_payment() && $stored !== null && self::isExpiredAndUnpaid($stored);
+        });
+    }
+
+    private static function isExpiredAndUnpaid(PaymentIntent $intent): bool
+    {
+        return $intent->amountPaid === null && $intent->expiry !== null && $intent->expiry <= time();
     }
 
     /**
@@ -233,15 +319,59 @@ class OrderTransactionService
 
         // Save only what changed: a partial payment that is polled again and
         // again would otherwise rewrite the same record on every request.
-        if ($fulfilledIntent->toArray() !== $intent->toArray()) {
-            $this->persistPaymentIntent($order, $fulfilledIntent);
+        if ($fulfilledIntent->toArray() === $intent->toArray()) {
+            return $fulfilledIntent;
+        }
 
-            if (!$this->settlementPolicy->isSettled($fulfilledIntent)) {
-                $this->markIncomplete($order, $fulfilledIntent);
+        // Another run that holds the order: answer from what this request found; the next
+        // poll or the background job stores it.
+        $recorded = $this->underOrderLock($order->get_id(), 0, fn (WC_Order $current): ?PaymentIntent => $this->recordFulfillment($current), $fulfilledIntent);
+        $this->showStoredRecord($order);
+
+        return $recorded;
+    }
+
+    /**
+     * The caller's object holds the payment record as stored now: the write went through an
+     * object read inside the lock.
+     */
+    private function showStoredRecord(WC_Order $order): void
+    {
+        $order->read_meta_data(true);
+    }
+
+    /**
+     * Matches the order as it is now and stores what changed. Another run may have booked the
+     * order since the caller loaded it, or quoted it anew: its record is matched, not the
+     * caller's. A booked, cancelled or otherwise closed order keeps its status.
+     */
+    private function recordFulfillment(WC_Order $order): ?PaymentIntent
+    {
+        $stored = $this->readPaymentIntent($order);
+
+        if ($stored === null) {
+            return null;
+        }
+
+        if ($stored->hash !== null && $this->settlementPolicy->isSettled($stored)) {
+            return $stored;
+        }
+
+        $fulfilled = $this->services->getSyncService($stored->chain)->findFulfillmentFor($stored)?->applyTo($stored);
+
+        if ($fulfilled === null) {
+            return null;
+        }
+
+        if ($fulfilled->toArray() !== $stored->toArray()) {
+            $this->persistPaymentIntent($order, $fulfilled);
+
+            if (!$this->settlementPolicy->isSettled($fulfilled) && $order->needs_payment()) {
+                $this->markIncomplete($order, $fulfilled);
             }
         }
 
-        return $fulfilledIntent;
+        return $fulfilled;
     }
 
     /**
@@ -383,9 +513,18 @@ class OrderTransactionService
     }
 
     /**
-     * Like readPaymentIntent(), but for the quoting path, where an
-     * unreadable record simply means "quote from scratch".
+     * Like readPaymentIntent(), but an unreadable record counts as none: on the quoting path it
+     * means "quote from scratch", for the booking "store the record it books with".
      */
+    private function readPaymentIntentOrNull(WC_Order $order): ?PaymentIntent
+    {
+        try {
+            return $this->readPaymentIntent($order);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
     /**
      * The stored intent, when it is one the new quote may continue: on the same chain, so
      * the destination tag it keeps was reserved in that chain's counter. An order paid for
@@ -395,13 +534,9 @@ class OrderTransactionService
      */
     private function readReusablePaymentIntent(WC_Order $order, string $chain): ?PaymentIntent
     {
-        try {
-            $intent = $this->readPaymentIntent($order);
+        $intent = $this->readPaymentIntentOrNull($order);
 
-            return $intent !== null && $intent->chain === $chain ? $intent : null;
-        } catch (InvalidArgumentException) {
-            return null;
-        }
+        return $intent !== null && $intent->chain === $chain ? $intent : null;
     }
 
     /**
